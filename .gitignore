@@ -1,0 +1,5 @@
+*.onnx
+*.bin
+__pycache__/
+*.pyc
+.env

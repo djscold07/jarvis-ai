@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>J.A.R.V.I.S. // Neural Interface</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at center, #0e131f 0%, #05070c 70%, #020305 100%);
+      color: #ffcf6e;
+      font-family: "Segoe UI", "Consolas", monospace;
+      overflow: hidden;
+      height: 100vh;
+      width: 100vw;
+    }
+    #canvas-container { position: fixed; inset: 0; z-index: 1; }
+
+    /* Futuristic HUD */
+    .hud-top {
+      position: fixed; top: 20px; left: 28px; right: 28px; z-index: 10;
+      display: flex; justify-content: space-between; align-items: center;
+      pointer-events: none;
+    }
+    .badge {
+      border: 1px solid rgba(255, 179, 51, 0.35);
+      background: rgba(15, 12, 8, 0.55);
+      backdrop-filter: blur(8px);
+      padding: 8px 16px; border-radius: 4px;
+      font-size: 12px; letter-spacing: 2px; text-transform: uppercase;
+      box-shadow: 0 0 18px rgba(255, 160, 20, 0.15);
+    }
+    .dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      margin-right: 8px; background: #4ade80; box-shadow: 0 0 10px #4ade80;
+    }
+    .dot.offline { background: #f87171; box-shadow: 0 0 10px #f87171; }
+
+    .chat-log {
+      position: fixed; bottom: 95px; left: 50%; transform: translateX(-50%);
+      width: min(720px, 90vw); max-height: 22vh; overflow-y: auto; z-index: 10;
+      background: linear-gradient(180deg, rgba(10,12,18,0.1), rgba(10,12,18,0.75));
+      border-left: 2px solid rgba(255, 174, 43, 0.45);
+      padding: 12px 18px; font-size: 14px; line-height: 1.5;
+      scrollbar-width: none;
+    }
+    .chat-log::-webkit-scrollbar { display: none; }
+    .msg-user { color: #93c5fd; margin-bottom: 6px; }
+    .msg-jarvis { color: #ffe08a; margin-bottom: 10px; text-shadow: 0 0 8px rgba(255,170,0,0.25); }
+
+    .controls {
+      position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 10px; width: min(720px, 90vw); z-index: 10;
+    }
+    input[type="text"] {
+      flex: 1; background: rgba(15, 14, 10, 0.78);
+      border: 1px solid rgba(255, 174, 43, 0.4); border-radius: 6px;
+      color: #ffe6a3; padding: 12px 16px; font-size: 15px; outline: none;
+    }
+    input[type="text"]:focus { border-color: #ffbe3b; box-shadow: 0 0 14px rgba(255,174,43,0.3); }
+    button {
+      background: rgba(255, 166, 0, 0.15); color: #ffd266;
+      border: 1px solid rgba(255, 174, 43, 0.55); border-radius: 6px;
+      padding: 0 20px; cursor: pointer; font-weight: 600; letter-spacing: 1px;
+      transition: all 0.2s;
+    }
+    button:hover { background: rgba(255, 166, 0, 0.3); box-shadow: 0 0 15px rgba(255,174,43,0.4); }
+    button.listening {
+      background: rgba(255, 80, 20, 0.45); border-color: #ff6b2b; color: #fff;
+      animation: pulseBtn 1s infinite alternate;
+    }
+    @keyframes pulseBtn { from { box-shadow: 0 0 8px #ff6b2b; } to { box-shadow: 0 0 24px #ffae2b; } }
+  </style>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <div class="hud-top">
+    <div class="badge">J.A.R.V.I.S. // <span id="status-text">STANDBY</span></div>
+    <div class="badge"><span id="net-dot" class="dot"></span><span id="net-text">CHECKING...</span></div>
+  </div>
+
+  <div class="chat-log" id="chat-log"></div>
+
+  <div class="controls">
+    <button id="mic-btn">HOLD OR CLICK MIC</button>
+    <input type="text" id="text-input" placeholder="Command J.A.R.V.I.S. or ask anything..." />
+    <button id="send-btn">TRANSMIT</button>
+  </div>
+
+  <!-- For 100% offline UI, download three.min.js locally and change src to "/static/three.min.js" -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+    // ================= 1. GOLDEN HOLOGRAPHIC SPHERE (THREE.JS) =================
+    const container = document.getElementById("canvas-container");
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.z = 7.2;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.appendChild(renderer.domElement);
+
+    // Procedural radial glow sprite
+    function createGlowTexture(innerColor, outerColor) {
+      const c = document.createElement("canvas");
+      c.width = 64; c.height = 64;
+      const ctx = c.getContext("2d");
+      const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0, innerColor);
+      g.addColorStop(0.35, outerColor);
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 64, 64);
+      return new THREE.CanvasTexture(c);
+    }
+
+    const goldSprite = createGlowTexture("rgba(255,245,190,1)", "rgba(255,155,15,0.65)");
+    const jarvisGroup = new THREE.Group();
+    scene.add(jarvisGroup);
+
+    // A) Bright Inner Plasma Core
+    const coreMat = new THREE.SpriteMaterial({
+      map: createGlowTexture("rgba(255,255,230,1)", "rgba(255,140,0,0.45)"),
+      blending: THREE.AdditiveBlending, transparent: true, opacity: 0.95
+    });
+    const coreSprite = new THREE.Sprite(coreMat);
+    coreSprite.scale.set(2.4, 2.4, 1);
+    jarvisGroup.add(coreSprite);
+
+    // B) Multi-shell Neural Particle Cloud (Fibonacci Sphere + Noise)
+    function makeParticleShell(count, radius, spread, size, colorHex, opacity) {
+      const geo = new THREE.BufferGeometry();
+      const pos = new Float32Array(count * 3);
+      const basePos = new Float32Array(count * 3);
+      const goldenRatio = (1 + Math.sqrt(5)) / 2;
+
+      for (let i = 0; i < count; i++) {
+        const theta = 2 * Math.PI * i / goldenRatio;
+        const phi = Math.acos(1 - 2 * (i + 0.5) / count);
+        const r = radius + (Math.random() - 0.5) * spread;
+        const x = r * Math.sin(phi) * Math.cos(theta);
+        const y = r * Math.sin(phi) * Math.sin(theta);
+        const z = r * Math.cos(phi);
+        pos[i * 3] = basePos[i * 3] = x;
+        pos[i * 3 + 1] = basePos[i * 3 + 1] = y;
+        pos[i * 3 + 2] = basePos[i * 3 + 2] = z;
+      }
+      geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      geo.userData.basePos = basePos;
+
+      const mat = new THREE.PointsMaterial({
+        size, map: goldSprite, color: colorHex,
+        transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false
+      });
+      return new THREE.Points(geo, mat);
+    }
+
+    const innerShell = makeParticleShell(1600, 1.05, 0.35, 0.085, 0xffd266, 0.9);
+    const midShell   = makeParticleShell(2600, 1.75, 0.45, 0.075, 0xff9d1c, 0.75);
+    const outerShell = makeParticleShell(2000, 2.35, 0.30, 0.065, 0xff7700, 0.55);
+    jarvisGroup.add(innerShell, midShell, outerShell);
+
+    // C) Segmented Holographic Orbital Arcs (like the movie's projection rings)
+    const rings = [];
+    const ringConfigs = [
+      { r: 1.35, w: 0.05, segs: 3, rot: [0.4, 0.2, 0], speed: [0.008, 0.012, 0.004] },
+      { r: 1.85, w: 0.07, segs: 5, rot: [1.1, -0.5, 0.3], speed: [-0.005, 0.009, -0.007] },
+      { r: 2.25, w: 0.09, segs: 4, rot: [-0.7, 0.9, 0.2], speed: [0.006, -0.004, 0.01] },
+      { r: 2.55, w: 0.04, segs: 8, rot: [0.2, 0.3, 1.2], speed: [-0.003, -0.006, 0.005] }
+    ];
+
+    ringConfigs.forEach(cfg => {
+      const ringContainer = new THREE.Group();
+      ringContainer.rotation.set(...cfg.rot);
+      const arcSpan = (Math.PI * 2) / cfg.segs;
+      for (let s = 0; s < cfg.segs; s++) {
+        const geo = new THREE.RingGeometry(cfg.r, cfg.r + cfg.w, 32, 1, s * arcSpan, arcSpan * 0.68);
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0xffb32c, side: THREE.DoubleSide,
+          transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending
+        });
+        ringContainer.add(new THREE.Mesh(geo, mat));
+      }
+      ringContainer.userData.speed = cfg.speed;
+      jarvisGroup.add(ringContainer);
+      rings.push(ringContainer);
+    });
+
+    // D) Radial Perimeter Telemetry Spikes
+    const spikeGeo = new THREE.BufferGeometry();
+    const spikeVerts = [];
+    for (let i = 0; i < 180; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const r1 = 1.9 + Math.random() * 0.3;
+      const r2 = r1 + 0.25 + Math.random() * 0.45;
+      spikeVerts.push(
+        r1 * Math.sin(phi) * Math.cos(theta), r1 * Math.sin(phi) * Math.sin(theta), r1 * Math.cos(phi),
+        r2 * Math.sin(phi) * Math.cos(theta), r2 * Math.sin(phi) * Math.sin(theta), r2 * Math.cos(phi)
+      );
+    }
+    spikeGeo.setAttribute("position", new THREE.Float32BufferAttribute(spikeVerts, 3));
+    const spikes = new THREE.LineSegments(spikeGeo, new THREE.LineBasicMaterial({
+      color: 0xff9500, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending
+    }));
+    jarvisGroup.add(spikes);
+
+    // ================= 2. AUDIO ANALYSIS & ANIMATION LOOP =================
+    let aiState = "idle"; // idle | listening | thinking | surfing | speaking
+    let audioLevel = 0;
+    let analyser = null;
+    let dataArray = null;
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const t = performance.now() * 0.001;
+
+      if (analyser && dataArray) {
+        analyser.getByteFrequencyData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < 32; i++) sum += dataArray[i];
+        audioLevel = (sum / 32) / 255;
+      } else {
+        audioLevel *= 0.9;
+      }
+
+      const speedMult = (aiState === "thinking" || aiState === "surfing") ? 2.8 : 1.0;
+      const pulse = 1 + Math.sin(t * 2.5) * 0.03 + audioLevel * 0.45;
+
+      innerShell.rotation.y += 0.003 * speedMult;
+      midShell.rotation.y -= 0.002 * speedMult;
+      midShell.rotation.x += 0.001 * speedMult;
+      outerShell.rotation.z += 0.0015 * speedMult;
+      spikes.rotation.y += 0.0025 * speedMult;
+
+      rings.forEach(r => {
+        r.rotation.x += r.userData.speed[0] * speedMult;
+        r.rotation.y += r.userData.speed[1] * speedMult;
+        r.rotation.z += r.userData.speed[2] * speedMult;
+      });
+
+      coreSprite.scale.set(2.3 * pulse, 2.3 * pulse, 1);
+      jarvisGroup.scale.setScalar(1 + audioLevel * 0.14);
+
+      // Subtle color shift while surfing the internet
+      outerShell.material.color.setHex(aiState === "surfing" ? 0xffe066 : 0xff7700);
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // ================= 3. WEBSOCKET, MIC & VOICE PLAYBACK =================
+    const statusText = document.getElementById("status-text");
+    const netDot = document.getElementById("net-dot");
+    const netText = document.getElementById("net-text");
+    const chatLog = document.getElementById("chat-log");
+    const textInput = document.getElementById("text-input");
+    const micBtn = document.getElementById("mic-btn");
+
+    const ws = new WebSocket(`ws://${location.host}/ws`);
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    function addLog(cls, prefix, text) {
+      const div = document.createElement("div");
+      div.className = cls;
+      div.textContent = `${prefix}: ${text}`;
+      chatLog.appendChild(div);
+      chatLog.scrollTop = chatLog.scrollHeight;
+    }
+
+    async function playJarvisAudio(b64) {
+      if (!b64) { aiState = "idle"; statusText.textContent = "STANDBY"; return; }
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+      const audioBuffer = await audioCtx.decodeAudioData(bytes.buffer);
+      const source = audioCtx.createBufferSource();
+      source.buffer = audioBuffer;
+
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 128;
+      dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+      source.connect(analyser);
+      analyser.connect(audioCtx.destination);
+
+      aiState = "speaking";
+      statusText.textContent = "SPEAKING";
+      source.onended = () => {
+        aiState = "idle";
+        analyser = null;
+        statusText.textContent = "STANDBY";
+      };
+      source.start();
+    }
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "network") {
+        netDot.className = msg.online ? "dot" : "dot offline";
+        netText.textContent = msg.online ? "ONLINE // WEB READY" : "OFFLINE // LOCAL MODE";
+      } else if (msg.type === "status") {
+        aiState = msg.state;
+        statusText.textContent = (msg.detail || msg.state).toUpperCase();
+      } else if (msg.type === "transcript") {
+        addLog("msg-user", "YOU", msg.text);
+      } else if (msg.type === "response") {
+        addLog("msg-jarvis", "J.A.R.V.I.S.", msg.text);
+        playJarvisAudio(msg.audio);
+      }
+    };
+
+    function sendText() {
+      const val = textInput.value.trim();
+      if (!val) return;
+      addLog("msg-user", "YOU", val);
+      ws.send(JSON.stringify({ type: "text", text: val }));
+      textInput.value = "";
+    }
+
+    document.getElementById("send-btn").onclick = sendText;
+    textInput.addEventListener("keydown", e => { if (e.key === "Enter") sendText(); });
+
+    // Microphone toggle recording
+    let mediaRecorder = null;
+    let chunks = [];
+    let isRecording = false;
+
+    micBtn.onclick = async () => {
+      if (!isRecording) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (audioCtx.state === "suspended") await audioCtx.resume();
+
+        // Hook mic into hologram visualizer while listening
+        const micSource = audioCtx.createMediaStreamSource(stream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 128;
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+        micSource.connect(analyser);
+
+        mediaRecorder = new MediaRecorder(stream);
+        chunks = [];
+        mediaRecorder.ondataavailable = e => chunks.push(e.data);
+        mediaRecorder.onstop = () => {
+          stream.getTracks().forEach(t => t.stop());
+          analyser = null;
+          const blob = new Blob(chunks, { type: "audio/webm" });
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const b64 = reader.result.split(",")[1];
+            ws.send(JSON.stringify({ type: "audio", data: b64 }));
+          };
+          reader.readAsDataURL(blob);
+        };
+
+        mediaRecorder.start();
+        isRecording = true;
+        aiState = "listening";
+        statusText.textContent = "LISTENING...";
+        micBtn.textContent = "STOP & SEND";
+        micBtn.classList.add("listening");
+      } else {
+        mediaRecorder.stop();
+        isRecording = false;
+        micBtn.textContent = "HOLD OR CLICK MIC";
+        micBtn.classList.remove("listening");
+      }
+    };
+  </script>
+</body>
+</html>

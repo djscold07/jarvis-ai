@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+ollama
+faster-whisper
+kokoro-onnx
+soundfile
+numpy
+pyttsx3
+ddgs
+httpx
+beautifulsoup4
